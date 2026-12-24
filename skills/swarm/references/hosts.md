@@ -34,6 +34,9 @@ files changed during a `wait` can be wrong.
 - Members can't ask the user to approve a command, so a risky one is refused, or
   approved without asking if `delegation.subagent_auto_approve` is on.
 
+- Hermes may rewrite installed skills by itself after a run. Install this one as a copy,
+  not a link to a Git folder.
+
 ## Muse
 
 - Start members with `subagent.spawn`, the prompt in `message`. It returns at once.
@@ -55,8 +58,33 @@ with its sub-agent tool, then run `BOARD wait --as lead` yourself, again and aga
 Works like Antigravity: start members with its sub-agent tool, then run
 `BOARD wait --as lead` yourself, again and again.
 
+## OpenClaw
+
+- Start members with `sessions_spawn`, the prompt in `task`, plus this line: "Run every
+  `wait` with `awaitResults: true`." Without it, OpenClaw returns after ten seconds
+  while the `wait` is still running, and the member thinks it is over.
+- Leave `visible` off. Set `cwd` to the project folder.
+- Run `BOARD wait --as lead --seconds 1500` as an ordinary command. OpenClaw moves it to
+  the background and wakes you when it ends, so end your turn with `sessions_yield`.
+- Five members at once by default (`agents.defaults.subagents.maxChildrenPerAgent`).
+- **Models:** `model` and `thinking`, if the user asks.
+- OpenClaw has a "swarm" setting of its own. It collects answers from many agents, but
+  they can't talk to each other. This skill doesn't use it.
+
+## Codex
+
+- Start members with `spawn_agent`, the prompt as its message. If it has `fork_turns`,
+  pass `"none"`; if it has `fork_context`, leave it off. Members only need the prompt.
+- Then run `BOARD wait --as lead` yourself, again and again, until the job is done.
+- The sandbox must let you write in the project folder. If `new` is refused, tell the
+  user; don't go on without the board.
+- Three sub-agents at once may be the limit. If a start is refused for that, use fewer.
+- On Windows, folders that Python's `tempfile` makes inside the sandbox can't be opened or
+  deleted afterwards. If a worker needs temporary files, put this in its brief: "Make
+  temporary folders with `os.mkdir` inside the project, not `tempfile`, and delete them."
+
 ## Anything else
 
 Any tool that starts sub-agents which can run commands at the same time should do.
 If they can only run one after another, it still works but saves no time: tell the
-user. Codex has not been tried.
+user.

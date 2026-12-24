@@ -57,6 +57,7 @@ WORKER = """You are @{me}, a worker in a swarm: several agents doing one job at 
 VERIFIER = """You are @{me}, a verifier in a swarm: several agents doing one job at the same time, talking on a shared board. You check {checks}.
 
 - Read the changes, run the tests yourself, then try to break it: edge cases, bad input, what a user would really do. A report on the board says where to look; it isn't proof.
+- Check against the user's request, not only what the worker was told. If @lead's brief leaves out part of the request, adds a rule or reads it differently, say so with --problems some.
 - You report, the author fixes. Put throwaway scripts in {notes}.
 - Write what you ran and saw to {draft}, then give your answer with one of these. It is posted for you:
   {cmd} verdict fail --as {me} --on <worker>
@@ -390,7 +391,7 @@ def cmd_new(a):
     db.close()
     global HERE
     HERE = run
-    print(f"Made {run}\nFrom now on use:\n  {command()} <command>\n"
+    print(f"Made {run}\nThe request on the board is {len(goal.split())} words. The verifier checks against it, so it has to be all of what the user asked, in their words.\nFrom now on use:\n  {command()} <command>\n"
           f"Write each member's brief to:\n  {(run / 'notes').as_posix()}/<member>.txt\n"
           f"Write your own longer posts to this file, then post without any text:\n  {draft_of('lead')}\n"
           f"Watch it live:\n  {command()} show --follow")
@@ -460,7 +461,7 @@ def cmd_join(a):
                 else 'When you have your answer, "leave" with it: what you found and where, with file and line.', **fill)
         team = "\n".join(f"  @{o['name']} ({o['role']}{', owns ' + ', '.join(json.loads(o['owns'])) if json.loads(o['owns']) else ''})"
                          for o in b.members() if o["name"] != m["name"])
-        parts = [role, HOW.format(**fill), f"Project: {b.root}\nOthers:\n{team}", f"The whole job, for context:\n{b.info('goal')}"]
+        parts = [role, HOW.format(**fill), f"Project: {b.root}\nOthers:\n{team}", f"The user's request, as @lead put it on the board:\n{b.info('goal')}"]
         if m["role"] == "verifier":
             parts.append("What each worker was told:\n" + "\n\n".join(f"@{w['name']}: {w['brief']}" for w in b.checked_by(m)))
         parts.append(f"Your brief:\n{m['brief']}")
@@ -657,6 +658,10 @@ def lead_notes(b, brief=False):
         for n in start:
             b.set(n, told=time.time())
         print(f"\nWork waiting, but no agent running: {', '.join('@' + n for n in start)}")
+        for n in start:
+            m = b.member(n)
+            if m["state"] == "left" and not any(p["kind"] in ("fail", "changed") for p in b.unread(m)[0]):
+                print(f"If what @{n} hasn't read asks nothing of it, run: skip {n}")
     if brief:
         return
     for o in b.members():
@@ -673,6 +678,23 @@ def cmd_ended(a):
         b.look(m["name"])
         b.seal(m["name"], "left")
         print(f"Noted. @{m['name']} has no agent now. A new one would pick up where it stopped.")
+
+
+def cmd_skip(a):
+    with Board() as b:
+        m = b.member(a.name)
+        if m["role"] == "lead" or m["state"] != "left":
+            raise Refused(f"Only for a member whose agent has stopped. @{m['name']} is {m['state']}.")
+        mine, _ = b.unread(m)
+        if not mine:
+            raise Refused(f"@{m['name']} has nothing unread.")
+        real = [f"#{p['seq']}" for p in mine if p["kind"] in ("fail", "changed")]
+        if real:
+            raise Refused(f"Not skipped. {', '.join(real)} is a failed check or a changed file. Start an agent for @{m['name']}.")
+        b.take(m)
+        numbers = ", ".join(f"#{p['seq']}" for p in mine)
+        b.post("lead", f"Skipped for @{m['name']}, because nothing in them needs it: {numbers}.", [], "skip")
+        print(f"Skipped {numbers}. @{m['name']} doesn't need a new agent for that.")
 
 
 def cmd_claim(a):
@@ -710,7 +732,7 @@ def cmd_done(a):
         if not text:
             raise Refused("Say what was achieved.")
         busy = [f"@{m['name']} is still working." for m in b.members() if m["role"] != "lead" and m["state"] == "working"]
-        busy += [f"@{n} has unread posts and no agent." for n in b.to_start()]
+        busy += [f"@{n} has unread posts and no agent. Start one, or if they ask nothing of it, run: skip {n}." for n in b.to_start()]
         if busy:
             raise Refused("Not finished. " + " ".join(busy) + " Wait for them, or use ended/drop if they are gone.")
         b.look_all()
@@ -849,6 +871,7 @@ def main():
     c.add_argument("--file", help="read the reason from a file, or - for stdin")
     cmd("leave", cmd_leave, "member: post a last word and stop", who=True, text=True)
     cmd("ended", cmd_ended, "lead: its sub-agent stopped without saying so").add_argument("name")
+    cmd("skip", cmd_skip, "lead: a stopped member's unread posts ask nothing of it").add_argument("name")
     c = cmd("claim", cmd_claim, "lead: replace the files a worker owns")
     c.add_argument("name")
     c.add_argument("--owns", required=True)

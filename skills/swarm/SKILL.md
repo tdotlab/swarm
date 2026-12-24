@@ -18,14 +18,17 @@ Read the part of `references/hosts.md` for the agent you are running in first.
 ## Start
 
 1. **Look** at the project just long enough to split the job well.
-2. **Make the board**, from the project folder:
+2. **Make the board.** First write the user's request to a file in a temp folder: all of
+   it, word for word, not a summary. The verifier checks the work against this, so what
+   you leave out never gets checked. Then, from the project folder:
 
    ```
-   python <this skill's folder>/scripts/board.py new <short-name> --goal "<the user's request, in their words>"
+   python <this skill's folder>/scripts/board.py new <short-name> --file <that file>
    ```
 
    It prints the command to use from then on, written `BOARD` below. If `python`
-   isn't found or hangs, try `python3` or `py`, or another shell.
+   isn't found or hangs, try `python3` or `py`, or another shell. If the board can't be
+   made or written to, stop and tell the user. Agents without the board are not a swarm.
 3. **Add the members**, one for each piece that can really go at the same time:
 
    ```
@@ -68,7 +71,8 @@ Read the part of `references/hosts.md` for the agent you are running in first.
 
 **The brief is all a member knows**, apart from the user's request. Say what to
 make, what to leave alone, anything you found that it would have to hunt for, and
-the command that proves it works.
+the command that proves it works. Where the request leaves something open, decide it, but
+write it as your decision, never as the user's rule. Tell the user at the end what you decided.
 
 ## Keep it moving
 
@@ -97,6 +101,8 @@ Workers and verifiers settle fixes between themselves. Step in when the same
 problem comes back a third time.
 
 - `BOARD status`: who is doing what.
+- `BOARD skip <name>`: it has stopped, and what it hasn't read asks nothing of it, such as
+  a goodbye. Saves starting an agent just to read that. Read the posts first.
 - `BOARD ended <name>`: its sub-agent stopped without saying so.
 - `BOARD drop <name>`: out for good, and its files are free to claim. For a member
   that is going in circles. Stop its sub-agent too if you can.

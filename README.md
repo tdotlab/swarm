@@ -58,11 +58,12 @@ uses none while it sleeps.
 | Agent | Tried | Differences and limits |
 | --- | --- | --- |
 | Claude Code | One full run | You can keep talking to the lead while it waits |
-| OpenCode 2 | Two full runs | The lead has to sit and wait |
+| OpenCode 2 | Three full runs | The lead has to sit and wait |
 | Muse | One full run | One model for everyone. Its safety check once stopped the lead; the board was reworded and not run there since |
 | Antigravity | One full run | It has its own `/swarm`, so this one is only for testing |
-| Hermes | Skill loads; no run | In one-shot and cron runs the lead can't steer until members finish, and only two sub-agents may start |
-| Codex | Not tried | |
+| Hermes | Two full runs, Windows and Linux | In one-shot and cron runs the lead can't steer until members finish, and only two sub-agents may start. Hermes may rewrite installed skills by itself, so give it a copy |
+| Codex | One full run, in the terminal | The sandbox must allow writing in the project |
+| OpenClaw | Two full runs | Its command tool needs `awaitResults` for the members' waiting command |
 
 All runs were small: two to four workers and a verifier. Details are in
 [docs/STATUS.md](docs/STATUS.md), and what to do on each agent is in

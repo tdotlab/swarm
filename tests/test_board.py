@@ -338,6 +338,37 @@ class Run(unittest.TestCase):
         self.assertIn("Stop here", self.b("wait", "--as", "w", "--seconds", "1"))
         self.assertIn("nobody moves until you act", self.b("wait", "--as", "lead", "--seconds", "3"))
 
+    def test_the_verifier_gets_the_users_request(self):
+        self.b("add", "w", "my shorter version", "--owns", "a.py")
+        self.b("add", "judge", "check it", "--role", "verifier")
+        joined = self.b("join", "--as", "judge")
+        self.assertIn("The user's request, as @lead put it on the board:\nDo the thing", joined)
+        self.assertIn("Check against the user's request", joined)
+
+    def test_a_goodbye_does_not_need_a_new_agent(self):
+        self.two_workers()
+        self.assertIn("Only for a member", self.b("skip", "bb", ok=False))  # still running
+        self.b("leave", "--as", "bb", "@lead done")
+        self.assertIn("nothing unread", self.b("skip", "bb", ok=False))
+        self.b("post", "--as", "aa", "@bb thanks, all good")
+        self.assertIn("run: skip bb", self.b("wait", "--as", "lead", "--seconds", "1"))
+        self.b("leave", "--as", "aa", "@lead bye")
+        self.assertIn("run: skip bb", self.b("done", "ok", ok=False))
+        self.assertIn("Skipped #", self.b("skip", "bb"))
+        self.assertIn("Skipped for @bb", self.b("show"))
+        self.assertIn("Finished", self.b("done", "ok"))
+
+    def test_a_failed_check_cannot_be_skipped(self):
+        self.two_workers()
+        self.b("leave", "--as", "bb", "@lead done")
+        self.b("leave", "--as", "aa", "@lead done")
+        self.b("join", "--as", "judge")
+        self.b("verdict", "fail", "--as", "judge", "--on", "bb", "prints the wrong thing")
+        self.b("post", "--as", "judge", "@bb thanks")
+        self.assertNotIn("skip bb", self.b("wait", "--as", "lead", "--seconds", "1"))
+        self.assertIn("Not skipped", self.b("skip", "bb", ok=False))
+        self.assertIn("prints the wrong thing", self.b("join", "--as", "bb"))  # still there for the new agent
+
     def test_text_from_stdin_and_odd_characters(self):
         self.b("add", "w", "--file", "-", stdin='Quotes " and \u201ccurly\u201d and $HOME\nline two')
         self.assertIn('\u201ccurly\u201d and $HOME\nline two', self.b("join", "--as", "w"))

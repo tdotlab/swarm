@@ -1,18 +1,19 @@
 # Status
 
-Updated 2026-12-24. Small jobs work on four agents. Nothing big has been tried.
-No model has run the board since it began warning about changed files.
+Updated 2026-12-24. Small jobs work on seven agents. Nothing big has been tried.
 
 | Agent | State |
 | --- | --- |
 | Claude Code | One full run, Haiku 5.5 |
 | Muse | One full run; needed the user's OK once (below) |
-| OpenCode 2.1.2 | Two full runs, Muse Ember 1.1 (free) |
+| OpenCode | Two full runs on 2.1.2, Muse Ember 1.1 (free); one on 2.6.7, DeepSeek V4.1 Flash |
 | Antigravity 1.6.3 | One full run, Gemini Helium medium |
-| Hermes | Skill loads; not run |
-| Codex | Not tried |
+| Hermes 0.23.6, Windows | One full run, DeepSeek V4.1 Flash |
+| Hermes 1.0.7, Linux | One full run, Solar Mini 4.5 (free) |
+| Codex terminal 0.173.0-alpha | One full run, DeepSeek V4.1 Flash |
+| OpenClaw 2026.12.20 | Two full runs, DeepSeek V4.1 Flash |
 
-The board has 30 automated tests. They pass on Windows (Python 3.13) and Linux (Python 3.9).
+The board has 33 automated tests. They pass on Windows (Python 3.14). The first 30 also passed on Linux (Python 3.9).
 
 `npx skills add` installed all three files for Claude Code, Codex, OpenCode and
 Antigravity from a local copy of the repo. From GitHub, it was checked for Claude Code.
@@ -30,8 +31,27 @@ Each had two to four workers and one verifier, and took two to four minutes.
 - **OpenCode, Roman numerals and number words.** The only full run on the current wording. No faults
   found by the verifier or by a separate exhaustive check.
 
-## Changed since the runs
+## Second round, 2026-12-24
 
+The same job on Hermes, Codex, OpenClaw and OpenCode 2.6.7: two small modules, one worker for
+each and one verifier. Every run finished, and the tests passed when rerun by hand. A separate
+checker compared the results with its own version of both functions.
+
+- **Three of the first four leads shortened the user's request on the board.** On OpenClaw the lead
+  also added a rule of its own, called it the user's, and the verifier passed work against it. The
+  board now asks for the request word for word, the verifier checks against that instead of only
+  the brief, and the lead marks its own decisions as its own.
+- **With that wording, all three later runs** (OpenClaw, OpenCode, Hermes on Linux) put the whole
+  request on the board. On Linux the lead listed for the user what it had decided where the request
+  was open.
+- A worker's last "signing off" post could stop the lead from finishing, because nobody was left to
+  read it. `skip` now settles such posts, but never a failed check.
+- On Codex, a first try with a read-only sandbox couldn't make the board, and the lead carried on
+  without one. It is now told to stop.
+- The OpenCode verifier found a real edge case (the Kelvin sign turning into a `k`), and the worker
+  fixed it.
+
+## Changed after the first round
 One worker could overwrite another's file and `done` still said every changed file
 belonged to someone. The board now records a worker's files while it can't be writing
 them and warns about any difference. Checked without models: the tests, and a
@@ -42,8 +62,8 @@ the owner is busy; see the README.
 ## What the runs changed
 
 - Three verifiers on three models passed work while mentioning a fault. A pass now has to say whether
-  there were problems, and one with problems waits for the lead to accept it. **No model has reached
-  this yet:** the verifier given the `inf` bug found it, then ran out of free usage before its verdict.
+  there were problems, and one with problems waits for the lead to accept it. **No model
+  reached this in the first round:** the verifier given the `inf` bug found it, then ran out of free usage before its verdict.
 - Muse's safety check stopped the lead acting on board output that told it to start an agent. The
   board now only reports who has work waiting. Not run on Muse since.
 - Members on Muse can see the lead's conversation: one knew a code word said only there.
