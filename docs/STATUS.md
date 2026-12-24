@@ -1,6 +1,7 @@
 # Status
 
 Updated 2026-12-24. Small jobs work on four agents. Nothing big has been tried.
+No model has run the board since it began warning about changed files.
 
 | Agent | State |
 | --- | --- |
@@ -9,8 +10,12 @@ Updated 2026-12-24. Small jobs work on four agents. Nothing big has been tried.
 | OpenCode 2.1.2 | Two full runs, Muse Ember 1.1 (free) |
 | Antigravity 1.6.3 | One full run, Gemini Helium medium |
 | Hermes | Skill loads; not run |
+| Codex | Not tried |
 
-The board has 18 automated tests. They pass on Windows (Python 3.13) and Linux (Python 3.9).
+The board has 30 automated tests. They pass on Windows (Python 3.13) and Linux (Python 3.9).
+
+`npx skills add` installed all three files for Claude Code, Codex, OpenCode and
+Antigravity from a local copy of the repo. Not yet tried from GitHub.
 
 ## Runs, all on 2026-12-24
 
@@ -25,6 +30,15 @@ Each had two to four workers and one verifier, and took two to four minutes.
 - **OpenCode, Roman numerals and number words.** The only full run on the current wording. No faults
   found by the verifier or by a separate exhaustive check.
 
+## Changed since the runs
+
+One worker could overwrite another's file and `done` still said every changed file
+belonged to someone. The board now records a worker's files while it can't be writing
+them and warns about any difference. Checked without models: the tests, and a
+scripted run with real file changes in which the old board told the owner its work
+had passed and the new one reported the overwrite. It can't see changes made while
+the owner is busy; see the README.
+
 ## What the runs changed
 
 - Three verifiers on three models passed work while mentioning a fault. A pass now has to say whether
@@ -38,4 +52,4 @@ Each had two to four workers and one verifier, and took two to four minutes.
 ## Not tested
 
 More than four workers, a race, a long run, replacing a dead member with a real model, picking up a
-run in a new session, changing models.
+run in a new session, changing models, and what a model does with a changed-file warning.

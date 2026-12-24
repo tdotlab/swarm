@@ -49,8 +49,9 @@ Read the part of `references/hosts.md` for the agent you are running in first.
 
 ## Split it well
 
-- No two members own the same file. The board refuses it. If a file is needed by
-  two pieces, give it to one of them.
+- No two members own the same file. The board refuses the claim, but can't stop a
+  member writing where it shouldn't. If a file is needed by two pieces, give it to
+  one of them.
 - Stay lean. Eight unrelated files can be eight workers. A change that all hangs on
   one function is one worker, and then a swarm is the wrong tool: say so.
 - If anyone changes files, add a verifier, about one for every two to four workers.
@@ -87,6 +88,11 @@ When a verifier says work is fine **but** it noticed something, that is not a pa
 Have it fixed, unless it truly doesn't matter to what the user asked for. Then
 `BOARD accept parser "<why it is fine>"`, and tell the user at the end.
 
+When `@board` says a file changed while its owner couldn't have written it, find out
+why before anyone relies on it. It may be another member, the user or a tool. Have the
+owner look, get the work checked again, and tell the user at the end. No warning does
+not mean nobody overwrote anything: the board can't see it while the owner is busy.
+
 Workers and verifiers settle fixes between themselves. Step in when the same
 problem comes back a third time.
 
@@ -112,7 +118,8 @@ BOARD done "<what was achieved>"
 ```
 
 It refuses while anyone is still working. It also lists anything unchecked, changed
-since it was checked, changed without an owner, or accepted with a known problem. Tell the user what was made, how
+since it was checked, changed while its owner couldn't have written it, changed
+without an owner, or accepted with a known problem. Tell the user what was made, how
 it was checked, and everything on that list. Don't call something verified if it
 isn't.
 
@@ -127,4 +134,4 @@ If the user wants more, add members or post to the same board, and carry on.
   user the exact command. Don't work around it.
 - The run stays in `.swarm/<name>/` in the project, which Git ignores. To pick up a
   run in a new session, use `status` and `show` there, then `ended` for every member
-  still listed as working.
+  not listed as `new` or `left`.

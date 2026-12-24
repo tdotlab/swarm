@@ -2,6 +2,11 @@
 
 Tool names change. If they differ from these, trust the tools you have.
 
+On every host, a member's `wait` has to hold that member until it returns. It gives
+up after 110 seconds, under the usual command limits. If your host moves long
+commands to the background and lets the agent carry on, the board's warnings about
+files changed during a `wait` can be wrong.
+
 ## Claude Code
 
 - Start members with the `Agent` tool, `general-purpose`, in the background, all in
@@ -45,7 +50,13 @@ Tool names change. If they differ from these, trust the tools you have.
 It has its own `/swarm`, so use that. This one works there for testing: start members
 with its sub-agent tool, then run `BOARD wait --as lead` yourself, again and again.
 
+## OpenCode
+
+Works like Antigravity: start members with its sub-agent tool, then run
+`BOARD wait --as lead` yourself, again and again.
+
 ## Anything else
 
-OpenCode works like Antigravity. Any other tool that starts sub-agents which can run commands at the same time will do. If
-they can only run one after another, it still works but saves no time: tell the user.
+Any tool that starts sub-agents which can run commands at the same time should do.
+If they can only run one after another, it still works but saves no time: tell the
+user. Codex has not been tried.
