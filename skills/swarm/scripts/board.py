@@ -29,13 +29,16 @@ WAIT = 110           # under the default command limits: 120 seconds in Claude C
 EMPTY_WAITS = 6      # then a member is told to stop instead of idling
 ALIVE = 20           # seconds since a waiting member last checked in
 GRACE = 90           # seconds a new agent gets to check in before the lead is asked again
+# Verifiers like to pass work and mention a bug on the side. These give that away.
+ASIDE = re.compile(r"\bnits?\b|\bnote( only)?\s*[:,]|non-?blocking|\bnot a fail|\bminor\b|\bcaveat|\bcosmetic", re.I)
 QUIET = 600          # seconds before the lead is told someone has gone quiet
 
 HOW = """The board:
-  {cmd} post --as {me} "@name what you have to say"
-  {cmd} wait --as {me}
-  {cmd} leave --as {me} "@lead your last word"
-  If it has quotes, code or several lines, the shell can mangle it: write it to a file in {notes} and use --file <path> in place of the text.
+  To say something, write it to {draft}, starting with "@name", then run:
+    {cmd} post --as {me}
+  The board picks the file up and clears it. One short line without quotes can skip the file: {cmd} post --as {me} "@lead it works"
+  To sleep until someone names you:  {cmd} wait --as {me}
+  To stop for good, with the last word in the same file:  {cmd} leave --as {me}
 - Start with "@name" for whoever must act next. "@all" is everyone, so use it only for something everyone needs. Name nobody and it goes to @lead.
 - Point to earlier posts by number, like #4. Don't repeat them. To read one in full: {cmd} show --only 4
 - "wait" sleeps without using tokens until someone names you. If it says to run it again, do.
@@ -53,10 +56,13 @@ VERIFIER = """You are @{me}, a verifier in a swarm: several agents doing one job
 
 - Read the changes, run the tests yourself, then try to break it: edge cases, bad input, what a user would really do. A report on the board says where to look; it isn't proof.
 - You report, the author fixes. Put throwaway scripts in {notes}.
-- Give your answer with one of these. It is posted for you:
-  {cmd} verdict pass --as {me} --on <worker> "what you ran and saw"
-  {cmd} verdict fail --as {me} --on <worker> "what is wrong, where, and how to see it"
-  Anything that breaks what was asked for is a fail, however small. Don't pass it with a note. Say what you couldn't test.
+- Write what you ran and saw to {draft}, then give your answer with one of these. It is posted for you:
+  {cmd} verdict fail --as {me} --on <worker>
+    Something breaks what was asked for, however small, or gives a wrong answer as if it were right. Say what, where, and how to see it.
+  {cmd} verdict pass --problems some --as {me} --on <worker>
+    It does the job, but you noticed something, or couldn't test something. Say what. @lead decides.
+  {cmd} verdict pass --problems none --as {me} --on <worker>
+    You looked hard and have nothing to mention.
 - Then "wait". You'll be named again when there is a fix to check."""
 
 
@@ -175,7 +181,7 @@ CREATE TABLE info (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE members (name TEXT PRIMARY KEY, role TEXT, owns TEXT, checks TEXT, brief TEXT, state TEXT,
     seen INTEGER DEFAULT 0, heard REAL, starts INTEGER DEFAULT 0, empty INTEGER DEFAULT 0, told REAL DEFAULT 0);
 CREATE TABLE posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, author TEXT, dest TEXT, kind TEXT, text TEXT);
-CREATE TABLE verdicts (verifier TEXT, worker TEXT, pass INTEGER, print TEXT, PRIMARY KEY (verifier, worker));
+CREATE TABLE verdicts (verifier TEXT, worker TEXT, pass INTEGER, print TEXT, problem TEXT, accepted TEXT, PRIMARY KEY (verifier, worker));
 """
 # Member states: new (no agent started), working, waiting, left (its agent stopped; can be started again), dropped.
 
@@ -281,8 +287,12 @@ class Board:
             rows = self.db.execute("SELECT * FROM verdicts WHERE worker = ?", (w["name"],)).fetchall()
             now = fingerprint(self.root, owns)
             current = [r for r in rows if r["print"] == now]
+            held = [r for r in current if r["problem"] and not r["accepted"]]
             if any(not r["pass"] for r in current):
                 out.append(f"@{w['name']}'s files failed their last check.")
+            elif held:
+                out.append(f"@{w['name']}'s files work, but @{held[0]['verifier']} noticed something (#{held[0]['problem']}). "
+                           f"Send it back, or run: accept {w['name']} \"why it is fine\"")
             elif not rows:
                 out.append(f"@{w['name']}'s files haven't been checked by a verifier.")
             elif not current:
@@ -310,10 +320,6 @@ def command():
     return f"{exe if ' ' not in exe else 'python'} " + (f'"{script}"' if " " in script else script)
 
 
-def how_to_start(names):
-    return "\n".join(f"  @{n}:  Run this and do what it says:  {command()} join --as {n}" for n in names)
-
-
 # ---- commands --------------------------------------------------------------
 
 def cmd_new(a):
@@ -329,7 +335,7 @@ def cmd_new(a):
     if not goal:
         raise Refused("The goal is empty.")
     before = scan(root)
-    (run / "notes").mkdir(parents=True)
+    (run / "notes" / "lead").mkdir(parents=True)
     ignore = root / ".swarm" / ".gitignore"
     if not ignore.exists():
         ignore.write_text("*\n", encoding="utf-8")
@@ -345,7 +351,10 @@ def cmd_new(a):
     db.close()
     global HERE
     HERE = run
-    print(f"Made {run}\nFrom now on use:\n  {command()} <command>\nWatch it live:\n  {command()} show --follow")
+    print(f"Made {run}\nFrom now on use:\n  {command()} <command>\n"
+          f"Write each member's brief to:\n  {(run / 'notes').as_posix()}/<member>.txt\n"
+          f"Write your own longer posts to this file, then post without any text:\n  {draft_of('lead')}\n"
+          f"Watch it live:\n  {command()} show --follow")
 
 
 def cmd_add(a):
@@ -357,9 +366,12 @@ def cmd_add(a):
             raise Refused(f"@{name} already exists. Names aren't reused.")
         if len(b.members()) >= int(b.info("limit")):
             raise Refused(f"The swarm is at its limit of {b.info('limit')} members, you included.")
+        file = HERE / "notes" / f"{name}.txt"
+        if not a.text and not a.file and file.is_file():
+            a.file = str(file)
         brief = text_of(a, "text").strip()
         if not brief:
-            raise Refused(f"@{name} needs a brief.")
+            raise Refused(f"@{name} needs a brief. Write it to {file.as_posix()}, then run this again.")
         owns, checks = split(a.owns), [c.lstrip("@").lower() for c in split(a.checks)]
         if a.role == "verifier" and owns:
             raise Refused("A verifier can't own files: it would be checking itself.")
@@ -377,7 +389,7 @@ def cmd_add(a):
     if a.role == "verifier":
         print(f"Added @{name}. Start it when there is work to check; \"wait\" will tell you.")
     else:
-        print(f"Added @{name}{', owns ' + ', '.join(owns) if owns else ', read-only'}. Start a sub-agent with exactly this prompt:\n{how_to_start([name])}")
+        print(f"Added @{name}{', owns ' + ', '.join(owns) if owns else ', read-only'}. It has no agent yet.")
 
 
 def cmd_join(a):
@@ -392,7 +404,7 @@ def cmd_join(a):
         b.set(m["name"], state="working", heard=time.time(), starts=m["starts"] + 1, empty=0, told=0)
         owns, checks = json.loads(m["owns"]), json.loads(m["checks"])
         verifiers = [v["name"] for v in b.members("verifier") if any(w["name"] == m["name"] for w in b.checked_by(v))]
-        fill = dict(me=m["name"], cmd=command(), notes=(HERE / "notes" / m["name"]).as_posix())
+        fill = dict(me=m["name"], cmd=command(), draft=draft_of(m["name"]), notes=(HERE / "notes" / m["name"]).as_posix())
         (HERE / "notes" / m["name"]).mkdir(exist_ok=True)
         if m["role"] == "verifier":
             role = VERIFIER.format(checks=", ".join("@" + c for c in checks) + "'s work" if checks else "every worker's work", **fill)
@@ -440,7 +452,10 @@ def cmd_post(a):
             return
         m = b.member(a.as_)
         stopped(b, m)
-        seq, dest = b.post(m["name"], text_of(a, "text"))
+        text = text_of(a, "text", draft_of(m["name"]))
+        if not text.strip():
+            raise Refused(f"There is nothing to post. Write it to {draft_of(m['name'])}, then run this again.")
+        seq, dest = b.post(m["name"], text)
         touch(b, m)
         if m["role"] == "lead":
             b.info("status", "running")
@@ -453,7 +468,7 @@ def cmd_leave(a):
     with Board() as b:
         m = b.member(a.as_)
         stopped(b, m)
-        text = text_of(a, "text")
+        text = text_of(a, "text", draft_of(m["name"]))
         if text.strip():
             print(f"Posted #{b.post(m['name'], text)[0]}.")
         touch(b, m, state="left")
@@ -466,9 +481,15 @@ def cmd_verdict(a):
         stopped(b, v)
         if v["role"] != "verifier":
             raise Refused("Only a verifier gives verdicts.")
-        text = text_of(a, "text").strip()
+        text = text_of(a, "text", draft_of(v["name"])).strip()
         if not text:
-            raise Refused("Say what you ran and what you saw.")
+            raise Refused(f"Say what you ran and what you saw: write it to {draft_of(v['name'])}, then run this again.")
+        if a.result == "pass" and not a.problems:
+            raise Refused("Did you notice anything wrong or odd, or leave anything untested? Add --problems some or --problems none.")
+        aside = ASIDE.search(text) if a.result == "pass" and a.problems == "none" else None
+        if aside:
+            raise Refused(f'Not recorded. You said there are no problems, but wrote "{aside[0].strip()}". If it breaks what was asked for, '
+                          "give a fail. If not, use --problems some and let @lead decide. If it is neither, take it out.")
         can = {w["name"]: w for w in b.checked_by(v)}
         names = [n.lstrip("@").lower() for n in split(a.on)]
         for n in names:
@@ -476,12 +497,33 @@ def cmd_verdict(a):
                 raise Refused(f"You don't check @{n}. You check: {', '.join('@' + c for c in can) or 'nobody'}.")
         prints = {n: fingerprint(b.root, json.loads(can[n]["owns"])) for n in names}
         for n in names:
-            b.db.execute("INSERT OR REPLACE INTO verdicts VALUES (?, ?, ?, ?)", (v["name"], n, a.result == "pass", prints[n]))
-        ok = a.result == "pass"
+            b.db.execute("INSERT OR REPLACE INTO verdicts VALUES (?, ?, ?, ?, NULL, NULL)", (v["name"], n, a.result == "pass", prints[n]))
         who = " ".join("@" + n for n in names)
-        seq, _ = b.post(v["name"], f"{a.result.upper()} for {who}\n{text}", ["lead"] + names if ok else names, a.result)
+        if a.result == "fail":
+            seq, _ = b.post(v["name"], f"FAIL for {who}\n{text}", names, "fail")
+        elif a.problems == "some":
+            seq, _ = b.post(v["name"], f"WORKS, BUT for {who}. Not passed until @lead decides.\n{text}", ["lead"], "held")
+            for n in names:
+                b.db.execute("UPDATE verdicts SET problem = ? WHERE verifier = ? AND worker = ?", (str(seq), v["name"], n))
+        else:
+            seq, _ = b.post(v["name"], f"PASS for {who}\n{text}", ["lead"] + names, "pass")
         touch(b, v)
         print(f'Posted #{seq}. Now "wait".')
+
+
+def cmd_accept(a):
+    with Board() as b:
+        w = b.member(a.name)
+        why = text_of(a, "text", draft_of("lead")).strip()
+        if not why:
+            raise Refused("Say why it is fine. The user will see it.")
+        now = fingerprint(b.root, json.loads(w["owns"]))
+        done = b.db.execute("UPDATE verdicts SET accepted = ? WHERE worker = ? AND pass = 1 AND problem IS NOT NULL AND accepted IS NULL "
+                            "AND print = ?", (why, w["name"], now)).rowcount
+        if not done:
+            raise Refused(f"There is nothing to accept for @{w['name']}. A fail has to be fixed, and changed files have to be checked again.")
+        b.post("lead", f"PASS for @{w['name']}. Accepted as it is: {why}", [w["name"]], "pass")
+        print(f"Accepted. @{w['name']} has been told.")
 
 
 def cmd_wait(a):
@@ -540,7 +582,7 @@ def lead_notes(b, brief=False):
     if start:
         for n in start:
             b.set(n, told=time.time())
-        print(f"\nThese have something to do and no agent running. Start one each, with exactly this prompt:\n{how_to_start(start)}")
+        print(f"\nWork waiting, but no agent running: {', '.join('@' + n for n in start)}")
     if brief:
         return
     for o in b.members():
@@ -554,7 +596,7 @@ def cmd_ended(a):
     with Board() as b:
         m = b.member(a.name)
         b.set(m["name"], state="left", told=time.time())
-        print(f"Noted. @{m['name']} can be started again with:\n{how_to_start([m['name']])}")
+        print(f"Noted. @{m['name']} has no agent now. A new one would pick up where it stopped.")
 
 
 def cmd_claim(a):
@@ -579,7 +621,7 @@ def cmd_drop(a):
 
 def cmd_done(a):
     with Board() as b:
-        text = text_of(a, "text").strip()
+        text = text_of(a, "text", draft_of("lead")).strip()
         if not text:
             raise Refused("Say what was achieved.")
         busy = [f"@{m['name']} is still working." for m in b.members() if m["role"] != "lead" and m["state"] == "working"]
@@ -591,6 +633,8 @@ def cmd_done(a):
         print("Finished. Tell the user:")
         for g in b.unchecked():
             print(f"- {g}")
+        for v in b.db.execute("SELECT * FROM verdicts WHERE accepted IS NOT NULL"):
+            print(f"- You accepted a problem in @{v['worker']}'s work. Problem: see #{v['problem']}. Your reason: {v['accepted']}")
         before, now = json.loads((HERE / "before.json").read_text(encoding="utf-8")), scan(b.root)
         if before is None or now is None:
             print("- The project is too big to look for changes nobody claimed.")
@@ -639,10 +683,34 @@ def split(v):
     return [x.strip() for x in (v or "").split(",") if x.strip()]
 
 
-def text_of(a, field):
+def draft_of(name):
+    return (HERE / "notes" / name / "draft.txt").as_posix()
+
+
+def text_of(a, field, draft=None):
+    """The text from the command, from --file, or from the member's draft file, which is cleared once it has been used."""
     if getattr(a, "file", None):
         return sys.stdin.read() if a.file == "-" else Path(a.file).read_text(encoding="utf-8-sig")
-    return getattr(a, field) or ""
+    if getattr(a, field):
+        return getattr(a, field)
+    if draft and Path(draft).is_file():
+        a.used = draft
+        return Path(draft).read_text(encoding="utf-8-sig")
+    return ""
+
+
+def text_first(args):
+    """Put plain text before the options. Older Pythons can't parse it after them."""
+    options, plain, i = [], [], 1
+    while i < len(args):
+        if args[i].startswith("--"):
+            size = 1 if "=" in args[i] or args[i] in ("--follow", "--help") else 2
+            options += args[i:i + size]
+            i += size
+        else:
+            plain.append(args[i])
+            i += 1
+    return args[:1] + plain + options
 
 
 def main():
@@ -683,6 +751,11 @@ def main():
     c.add_argument("text", nargs="?", default="")
     c.add_argument("--file", help="read the text from a file, or - for stdin")
     c.add_argument("--on", required=True, help="whose work, comma separated")
+    c.add_argument("--problems", choices=["none", "some"], help="for a pass: did you notice anything at all?")
+    c = cmd("accept", cmd_accept, "lead: let work through despite a problem a verifier noticed", text=False)
+    c.add_argument("name")
+    c.add_argument("text", nargs="?", default="", help="why it is fine")
+    c.add_argument("--file", help="read the reason from a file, or - for stdin")
     cmd("leave", cmd_leave, "member: post a last word and stop", who=True, text=True)
     cmd("ended", cmd_ended, "lead: its sub-agent stopped without saying so").add_argument("name")
     c = cmd("claim", cmd_claim, "lead: replace the files a worker owns")
@@ -695,9 +768,11 @@ def main():
     c.add_argument("--since", type=int, default=0)
     c.add_argument("--only", type=int, metavar="N", help="just post number N")
     c.add_argument("--follow", action="store_true")
-    a = p.parse_args()
+    a = p.parse_args(text_first(sys.argv[1:]))
     try:
         a.fn(a)
+        if getattr(a, "used", None):
+            os.remove(a.used)
     except Refused as e:
         print(e)
         sys.exit(1)

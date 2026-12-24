@@ -38,6 +38,10 @@ class Pure(unittest.TestCase):
             self.assertEqual(board.overlaps(a, b), want, (a, b))
             self.assertEqual(board.overlaps(b, a), want, (b, a))
 
+    def test_text_can_come_after_options(self):
+        self.assertEqual(board.text_first(["add", "w", "--owns", "a.py", "the brief"]), ["add", "w", "the brief", "--owns", "a.py"])
+        self.assertEqual(board.text_first(["show", "--follow", "--since", "3"]), ["show", "--follow", "--since", "3"])
+
     def test_claims_stay_inside(self):
         for bad in ("../x", "/etc", "C:\\x", "a/../../b", "~/x"):
             with self.assertRaises(board.Refused):
@@ -66,7 +70,7 @@ class Run(unittest.TestCase):
         p.write_text(text, encoding="utf-8")
 
     def test_whole_run(self):
-        self.assertIn("join --as parser", self.b("add", "parser", "Write a.py", "--owns", "a.py"))
+        self.assertIn("no agent yet", self.b("add", "parser", "Write a.py", "--owns", "a.py"))
         self.b("add", "judge", "Break it", "--role", "verifier")
         self.assertIn("overlaps", self.b("add", "other", "x", "--owns", "*.py", ok=False))
         joined = self.b("join", "--as", "parser")
@@ -74,14 +78,14 @@ class Run(unittest.TestCase):
             self.assertIn(want, joined)
         self.write("a.py", "print(1)")
         self.b("post", "--as", "parser", "@judge it prints 1")
-        self.assertIn("join --as judge", self.b("wait", "--as", "lead", "--seconds", "5"))
+        self.assertIn("no agent running: @judge", self.b("wait", "--as", "lead", "--seconds", "5"))
         self.assertIn("it prints 1", self.b("join", "--as", "judge"))
         self.b("verdict", "fail", "--as", "judge", "--on", "parser", "should print 2")
         self.assertIn("should print 2", self.b("wait", "--as", "parser", "--seconds", "5"))
         self.write("a.py", "print(2)")
         self.b("post", "--as", "parser", "@judge fixed")
         self.assertIn("fixed", self.b("wait", "--as", "judge", "--seconds", "5"))
-        self.b("verdict", "pass", "--as", "judge", "--on", "parser", "ran it, prints 2")
+        self.b("verdict", "pass", "--problems", "none", "--as", "judge", "--on", "parser", "ran it, prints 2")
         self.assertIn("Your work passed", self.b("wait", "--as", "parser", "--seconds", "5"))
         self.assertIn("ran it", self.b("wait", "--as", "lead", "--seconds", "5"))
         self.assertIn("still working", self.b("done", "It works", ok=False))
@@ -98,7 +102,7 @@ class Run(unittest.TestCase):
         self.b("join", "--as", "w")
         self.write("a.py", "1")
         self.b("join", "--as", "judge")
-        self.b("verdict", "pass", "--as", "judge", "--on", "w", "fine")
+        self.b("verdict", "pass", "--problems", "none", "--as", "judge", "--on", "w", "fine")
         self.write("a.py", "2")
         self.write("stray.txt", "x")
         self.b("leave", "--as", "w", "@lead bye")
@@ -106,6 +110,52 @@ class Run(unittest.TestCase):
         out = self.b("done", "ok")
         self.assertIn("changed since a verifier last checked", out)
         self.assertIn("stray.txt", out)
+
+    def checked_worker(self):
+        self.b("add", "w", "x", "--owns", "a.py")
+        self.b("add", "judge", "x", "--role", "verifier")
+        self.b("join", "--as", "w")
+        self.write("a.py", "1")
+        self.b("join", "--as", "judge")
+
+    def test_a_pass_cannot_hide_a_problem(self):
+        self.checked_worker()
+        verdict = ("verdict", "pass", "--as", "judge", "--on", "w")
+        self.assertIn("--problems some", self.b(*verdict, "all good", ok=False))
+        for text in ("Works. Nit only: unused name", "Note, not a fail: prints inf", "Minor non-blocking note", "Note only: takes 01"):
+            self.assertIn("Not recorded", self.b(*verdict, "--problems", "none", text, ok=False))
+        self.b(*verdict, "--problems", "some", "prints inf for huge numbers")
+        out = self.b("wait", "--as", "lead", "--seconds", "3")
+        self.assertIn("prints inf", out)
+        self.assertIn("accept w", out)
+        self.assertIn("Nothing yet", self.b("wait", "--as", "w", "--seconds", "1"))
+        self.b("accept", "w", "nobody types 400 digits")
+        self.assertIn("Your work passed", self.b("wait", "--as", "w", "--seconds", "3"))
+        self.b("leave", "--as", "judge")
+        self.assertIn("nobody types 400 digits", self.b("done", "ok"))
+
+    def test_a_fail_or_changed_files_cannot_be_accepted(self):
+        self.checked_worker()
+        self.b("verdict", "fail", "--as", "judge", "--on", "w", "broken")
+        self.assertIn("nothing to accept", self.b("accept", "w", "fine", ok=False))
+        self.b("verdict", "pass", "--problems", "some", "--as", "judge", "--on", "w", "odd")
+        self.write("a.py", "2")
+        self.assertIn("nothing to accept", self.b("accept", "w", "fine", ok=False))
+
+    def test_drafts_are_used_once_and_kept_when_refused(self):
+        notes = ".swarm/job/notes/"
+        self.write(notes + "w.txt", 'Brief with "quotes" and `ticks`')
+        self.b("add", "w")
+        self.assertIn('Brief with "quotes" and `ticks`', self.b("join", "--as", "w"))
+        draft = self.root / notes / "w/draft.txt"
+        self.write(notes + "w/draft.txt", '@nope "hello"')
+        self.b("post", "--as", "w", ok=False)
+        self.assertTrue(draft.exists())
+        self.write(notes + "w/draft.txt", '@lead "hello"')
+        self.b("post", "--as", "w")
+        self.assertFalse(draft.exists())
+        self.assertIn('"hello"', self.b("wait", "--as", "lead", "--seconds", "3"))
+        self.assertIn("draft.txt", self.b("post", "--as", "w", ok=False))
 
     def test_wait_wakes_on_a_post(self):
         self.b("add", "w", "x")
@@ -137,10 +187,10 @@ class Run(unittest.TestCase):
         self.b("join", "--as", "w")
         self.assertIn("already has an agent", self.b("join", "--as", "w", ok=False))
         self.b("post", "--as", "w", "@judge ready")
-        self.assertIn("join --as judge", self.b("wait", "--as", "lead", "--seconds", "3"))
+        self.assertIn("no agent running: @judge", self.b("wait", "--as", "lead", "--seconds", "3"))
         again = self.b("wait", "--as", "lead", "--seconds", "2")
         self.assertIn("Nothing for you yet", again)
-        self.assertNotIn("join --as judge", again)
+        self.assertNotIn("no agent running: @judge", again)
 
     def test_idle_member_is_let_go(self):
         self.b("add", "w", "x")

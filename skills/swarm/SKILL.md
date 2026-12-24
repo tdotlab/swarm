@@ -29,12 +29,21 @@ Read the part of `references/hosts.md` for the agent you are running in first.
 3. **Add the members**, one for each piece that can really go at the same time:
 
    ```
-   BOARD add parser --owns "src/parser.js,tests/parser/**" "<brief>"
-   BOARD add judge --role verifier "<what to check and how>"
+   BOARD add parser --owns "src/parser.js,tests/parser/**"
+   BOARD add judge --role verifier
    ```
 
-4. **Start a sub-agent for each worker**, all at once, with exactly the prompt
-   `add` printed. The board gives the member its role, brief and team.
+   Write each brief first, to the `notes/<member>.txt` file that `new` told you about.
+   `add` picks it up. Text with quotes in it breaks on the command line.
+
+4. **Start a sub-agent for each worker**, all at once, with exactly this prompt and
+   nothing more. The board gives the member its role, brief and team.
+
+   ```
+   You are @<name> in a swarm. Run this command, then follow the role and brief it prints: BOARD join --as <name>
+   ```
+
+   Write out the full command in place of `BOARD`.
 5. **Tell the user** who is doing what, and the `show --follow` command that lets
    them watch the board live.
 
@@ -47,13 +56,18 @@ Read the part of `references/hosts.md` for the agent you are running in first.
 - If anyone changes files, add a verifier, about one for every two to four workers.
 - Leave `--owns` out for someone who only reads, such as an investigator.
 - When pieces must fit together, decide the interface yourself and put it in every
-  brief that needs it.
+  brief that needs it. If the user wants the members to work it out, say who decides
+  and who asks.
+- If one member needs another's finished work, tell the second one in its brief to
+  name the first on the board when it is ready. Otherwise the first one sleeps on.
+- When nobody knows the best approach, race it: two or three workers do the same job
+  in different ways, each in its own folder. Tell each one its approach and what will
+  decide the winner. Compare what they made by that, keep one, and tell the user why.
 - Name members for their job: `parser`, `docs`, `judge`. Not `agent-1`.
 
 **The brief is all a member knows**, apart from the user's request. Say what to
 make, what to leave alone, anything you found that it would have to hunt for, and
-the command that proves it works. If it is long or has quotes in it, write a file and pass
-`--file <path>`.
+the command that proves it works.
 
 ## Keep it moving
 
@@ -62,11 +76,16 @@ Repeat until the job is done:
 1. `BOARD wait --as lead`. It uses no tokens while it sleeps. It returns when
    someone names you, when a member needs a sub-agent started, or when everyone is
    asleep and nobody will move without you.
-2. Do what it says. If it lists members to start, start each with exactly the
-   prompt it gives. This is also how a stopped member comes back, so use it for a
-   verifier's first job and for a worker with new problems to fix.
+2. Read what it printed. That is all the news there is, so don't print the whole board
+   again. If it names members with work waiting and no agent, start one for each with the
+   prompt above. That covers a verifier's first job, and a stopped worker with new
+   problems to fix.
 3. Judge what came back. Then answer by name: `BOARD post --as lead "@parser ..."`.
    Send work back, settle disagreements, or add a member for something nobody has.
+
+When a verifier says work is fine **but** it noticed something, that is not a pass yet.
+Have it fixed, unless it truly doesn't matter to what the user asked for. Then
+`BOARD accept parser "<why it is fine>"`, and tell the user at the end.
 
 Workers and verifiers settle fixes between themselves. Step in when the same
 problem comes back a third time.
@@ -93,7 +112,7 @@ BOARD done "<what was achieved>"
 ```
 
 It refuses while anyone is still working. It also lists anything unchecked, changed
-since it was checked, or changed without an owner. Tell the user what was made, how
+since it was checked, changed without an owner, or accepted with a known problem. Tell the user what was made, how
 it was checked, and everything on that list. Don't call something verified if it
 isn't.
 

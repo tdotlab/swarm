@@ -7,7 +7,8 @@ Tool names change. If they differ from these, trust the tools you have.
 - Start members with the `Agent` tool, `general-purpose`, in the background, all in
   one message. Don't use `Explore`: it may not be able to run the board.
 - Run `BOARD wait --as lead --seconds 1800` as a background command. You are woken
-  when it returns, so end your turn and the user can keep talking to you.
+  when it returns, so end your turn and the user can keep talking to you. Then read
+  that command's output file: the posts are in it.
 - **Models:** the `Agent` tool's `model` and `effort`, if the user asks.
 - On Windows, `python` can hang in the Bash tool. Use the PowerShell tool for `new`.
   After that, use the exact command it prints.
@@ -29,6 +30,9 @@ Tool names change. If they differ from these, trust the tools you have.
 
 - Start members with `subagent.spawn`, the prompt in `message`. It returns at once.
 - Then run `BOARD wait --as lead` yourself, again and again, until the job is done.
+- Members can see your whole conversation. Keep your opinion of the work out of it until
+  the verifier has given its own.
+- If a safety check stops you acting on something the board printed, ask the user.
 - **Models:** can't be set.
 - They share a small VM. Use two or three workers.
 - Keep the project in the persistent workspace, not a temp folder.
@@ -40,5 +44,5 @@ with its sub-agent tool, then run `BOARD wait --as lead` yourself, again and aga
 
 ## Anything else
 
-Any tool that starts sub-agents which can run commands at the same time will do. If
+OpenCode works like Antigravity. Any other tool that starts sub-agents which can run commands at the same time will do. If
 they can only run one after another, it still works but saves no time: tell the user.

@@ -1,31 +1,41 @@
 # Status
 
-Updated 2026-12-24. First version. One small real run so far.
+Updated 2026-12-24. Small jobs work on four agents. Nothing big has been tried.
 
 | Agent | State |
 | --- | --- |
-| Antigravity | One full run, finished correctly (below) |
-| Claude Code | Skill loads; not run |
+| Claude Code | One full run, Haiku 5.5 |
+| Muse | One full run; needed the user's OK once (below) |
+| OpenCode 2.1.2 | Two full runs, Muse Ember 1.1 (free) |
+| Antigravity 1.6.3 | One full run, Gemini Helium medium |
 | Hermes | Skill loads; not run |
-| Muse | Notes written; not installed or run |
 
-The board has 14 automated tests. They pass on Windows and Debian, both with Python 3.13.
+The board has 18 automated tests. They pass on Windows (Python 3.13) and Linux (Python 3.9).
 
-## First run
+## Runs, all on 2026-12-24
 
-Antigravity 1.6.3, Gemini Helium medium, two small Python modules from a written spec:
-a lead, two workers at the same time and one verifier. 2 minutes 44 seconds.
+Each had two to four workers and one verifier, and took two to four minutes.
 
-- The verifier found a real bug that the worker's 14 passing tests had missed, sent it
-  straight to the worker, and passed the fix after testing it again.
-- It also passed that module while noting it accepts non-Latin digits, which the spec
-  rules out. The verifier's instructions now say that is a fail.
-- The lead was told to start the verifier twice, because it hadn't checked in yet. The
-  board now asks once and then gives it 90 seconds.
-- PowerShell cut off a post that had quotes in it. Members are now told to use a file.
+- **Antigravity, two modules.** The verifier found a real bug, sent it to the worker and passed the fix.
+- **Claude Code, unit converter.** Good result, but the verifier passed a wrong answer (`inf cm`) with
+  a note. One worker was never told that the file it was waiting for was ready.
+- **Muse, pack and unpack.** One worker asked the other for the file format on the board, slept, woke
+  on the answer and built from it.
+- **OpenCode, bill splitter.** A worker found and fixed the bug planted in its file.
+- **OpenCode, Roman numerals and number words.** The only full run on the current wording. No faults
+  found by the verifier or by a separate exhaustive check.
 
-Those three changes came after the run. The second has an automated test; none has been
-through a run with a model.
+## What the runs changed
 
-Not tested: more than three members, a dead sub-agent, a long run, picking up a run in a
-new session, changing models.
+- Three verifiers on three models passed work while mentioning a fault. A pass now has to say whether
+  there were problems, and one with problems waits for the lead to accept it. **No model has reached
+  this yet:** the verifier given the `inf` bug found it, then ran out of free usage before its verdict.
+- Muse's safety check stopped the lead acting on board output that told it to start an agent. The
+  board now only reports who has work waiting. Not run on Muse since.
+- Members on Muse can see the lead's conversation: one knew a code word said only there.
+- Long text goes in files, because PowerShell breaks quotes.
+
+## Not tested
+
+More than four workers, a race, a long run, replacing a dead member with a real model, picking up a
+run in a new session, changing models.
