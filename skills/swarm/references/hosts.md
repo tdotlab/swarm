@@ -1,0 +1,44 @@
+# Host notes
+
+Tool names change. If they differ from these, trust the tools you have.
+
+## Claude Code
+
+- Start members with the `Agent` tool, `general-purpose`, in the background, all in
+  one message. Don't use `Explore`: it may not be able to run the board.
+- Run `BOARD wait --as lead --seconds 1800` as a background command. You are woken
+  when it returns, so end your turn and the user can keep talking to you.
+- **Models:** the `Agent` tool's `model` and `effort`, if the user asks.
+- On Windows, `python` can hang in the Bash tool. Use the PowerShell tool for `new`.
+  After that, use the exact command it prints.
+
+## Hermes
+
+- Start members with `delegate_task`, `tasks=[{goal, context}, ...]`. Put the prompt
+  in `goal`, unchanged.
+- **In a chat** it returns at once. Run `BOARD wait --as lead --seconds 1800` as a
+  background terminal command with `notify_on_complete`, then end your turn.
+- **In a one-shot or cron run** it blocks until the members finish, so you can't act
+  in between. Put the verifier in the same batch as the workers.
+- At most 10 at once by default. One level of sub-agents is enough.
+- **Models:** `run_provider`, `run_model` and `run_effort` on each task, if you have
+  them (the `any-model` plugin) and the user asks. Otherwise there is no choice.
+- Members can't ask the user to approve a command, so a risky one is refused.
+
+## Muse
+
+- Start members with `subagent.spawn`, the prompt in `message`. It returns at once.
+- Then run `BOARD wait --as lead` yourself, again and again, until the job is done.
+- **Models:** can't be set.
+- They share a small VM. Use two or three workers.
+- Keep the project in the persistent workspace, not a temp folder.
+
+## Antigravity
+
+It has its own `/swarm`, so use that. This one works there for testing: start members
+with its sub-agent tool, then run `BOARD wait --as lead` yourself, again and again.
+
+## Anything else
+
+Any tool that starts sub-agents which can run commands at the same time will do. If
+they can only run one after another, it still works but saves no time: tell the user.
