@@ -15,7 +15,7 @@ No model has run the board since it began warning about changed files.
 The board has 30 automated tests. They pass on Windows (Python 3.13) and Linux (Python 3.9).
 
 `npx skills add` installed all three files for Claude Code, Codex, OpenCode and
-Antigravity from a local copy of the repo. Not yet tried from GitHub.
+Antigravity from a local copy of the repo. From GitHub, it was checked for Claude Code.
 
 ## Runs, all on 2026-12-24
 
