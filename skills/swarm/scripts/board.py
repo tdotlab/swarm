@@ -28,6 +28,7 @@ MAX_FILES = 20000
 WAIT = 110           # under the default command limits: 120 seconds in Claude Code, 180 in Hermes
 EMPTY_WAITS = 6      # then a member is told to stop instead of idling
 ALIVE = 20           # seconds since a waiting member last checked in
+LIVE = 6             # a sleeping "wait" checks in every 3 seconds; quieter than this and it may have been cut off
 GRACE = 90           # seconds a new agent gets to check in before the lead is asked again
 # Verifiers like to pass work and mention a bug on the side. These give that away.
 ASIDE = re.compile(r"\bnits?\b|\bnote( only)?\s*[:,]|non-?blocking|\bnot a fail|\bminor\b|\bcaveat|\bcosmetic", re.I)
@@ -38,6 +39,7 @@ HOW = """The board:
     {cmd} post --as {me}
   The board picks the file up and clears it. One short line without quotes can skip the file: {cmd} post --as {me} "@lead it works"
   To sleep until someone names you:  {cmd} wait --as {me}
+  Run "wait" on its own, not in the background: the board counts on you changing nothing while it runs.
   To stop for good, with the last word in the same file:  {cmd} leave --as {me}
 - Start with "@name" for whoever must act next. "@all" is everyone, so use it only for something everyone needs. Name nobody and it goes to @lead.
 - Point to earlier posts by number, like #4. Don't repeat them. To read one in full: {cmd} show --only 4
@@ -154,24 +156,24 @@ def scan(root):
     return files
 
 
-def fingerprint(root, claims):
-    """Hash of everything the claims cover, so a pass goes stale when the files change."""
-    h = hashlib.sha256()
-    hits = []
+def contents(root, claims):
+    """{relative path: hash of what is in it} for every file the claims cover."""
+    files = {}
     for folder, dirs, names in os.walk(root):
         dirs[:] = [d for d in dirs if d not in SKIP]
         for n in names:
             rel = (Path(folder) / n).relative_to(root).as_posix()
             if any(covers(c, rel) for c in claims):
-                hits.append(rel)
-    for rel in sorted(hits):
-        h.update(rel.encode() + b"\0")
-        try:
-            h.update((root / rel).read_bytes())
-        except OSError:
-            h.update(b"unreadable")
-        h.update(b"\0")
-    return h.hexdigest()[:16]
+                try:
+                    files[rel] = hashlib.sha256((root / rel).read_bytes()).hexdigest()[:16]
+                except OSError:
+                    files[rel] = "unreadable"
+    return files
+
+
+def fingerprint(root, claims):
+    """Hash of everything the claims cover, so a pass goes stale when the files change."""
+    return hashlib.sha256(json.dumps(contents(root, claims), sort_keys=True).encode()).hexdigest()[:16]
 
 
 # ---- board -----------------------------------------------------------------
@@ -179,11 +181,13 @@ def fingerprint(root, claims):
 SCHEMA = """
 CREATE TABLE info (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE members (name TEXT PRIMARY KEY, role TEXT, owns TEXT, checks TEXT, brief TEXT, state TEXT,
-    seen INTEGER DEFAULT 0, heard REAL, starts INTEGER DEFAULT 0, empty INTEGER DEFAULT 0, told REAL DEFAULT 0);
+    seen INTEGER DEFAULT 0, heard REAL, starts INTEGER DEFAULT 0, empty INTEGER DEFAULT 0, told REAL DEFAULT 0, seal TEXT);
 CREATE TABLE posts (seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, author TEXT, dest TEXT, kind TEXT, text TEXT);
 CREATE TABLE verdicts (verifier TEXT, worker TEXT, pass INTEGER, print TEXT, problem TEXT, accepted TEXT, PRIMARY KEY (verifier, worker));
 """
 # Member states: new (no agent started), working, waiting, left (its agent stopped; can be started again), dropped.
+# A seal is a worker's files as they were when it couldn't be writing them, by the reason it couldn't.
+QUIET_SINCE = {"new": "before @{} started", "asleep": 'while @{} was asleep in "wait"', "left": "after @{} stopped"}
 
 
 class Board:
@@ -267,6 +271,41 @@ class Board:
         if short:
             out += ("\n\n" if out else "") + "Not to you, shortened:\n" + "\n".join(short[-15:])
         return out
+
+    def seal(self, name, how):
+        """Record a worker's files while it can't be writing them. how=None: it may be writing again."""
+        owns = json.loads(self.member(name)["owns"])
+        record = {"how": how, "files": contents(self.root, owns)} if how and owns else None
+        self.set(name, seal=record and json.dumps(record))
+
+    def look(self, name, sleeping=False):
+        """Post any change to a worker's files since its seal. The board sees that they changed, not who did it.
+        sleeping=True means the caller is that worker's own "wait", so it is certainly still asleep."""
+        m = self.member(name)
+        if not m["seal"] or self.info("status") == "done":  # after the run, the files are the user's again
+            return ""
+        record = json.loads(m["seal"])
+        # A "wait" that stopped checking in may have been cut off, and then its agent may have written since.
+        if record["how"] == "asleep" and not sleeping and time.time() - m["heard"] > LIVE:
+            return ""
+        before, now = record["files"], contents(self.root, json.loads(m["owns"]))
+        changed = sorted(f for f in {*before, *now} if before.get(f) != now.get(f))
+        if not changed:
+            return ""
+        files = ", ".join(changed[:10]) + (f" and {len(changed) - 10} more" if len(changed) > 10 else "")
+        text = (f"{files} changed {QUIET_SINCE[record['how']].format(m['name'])}. @{m['name']} owns "
+                f"{'it' if len(changed) == 1 else 'them'}. The board can't tell who did it. Check before relying on it.")
+        # A worker that has stopped isn't named, or the lead would be asked to start it again. That is the lead's call.
+        self.post("board", text, ["lead"] + ([m["name"]] if m["state"] != "left" else []), "changed")
+        self.set(m["name"], seal=json.dumps({"how": record["how"], "files": now}))
+        return text
+
+    def look_all(self):
+        for w in self.members("worker"):
+            self.look(w["name"])
+
+    def changes(self):
+        return [f"#{p['seq']}: {p['text']}" for p in self.db.execute("SELECT * FROM posts WHERE kind = 'changed' ORDER BY seq")]
 
     def claims(self, name, owns):
         claims = list(dict.fromkeys(clean_claim(c, self.root) for c in owns))
@@ -360,7 +399,7 @@ def cmd_new(a):
 def cmd_add(a):
     with Board() as b:
         name = a.name.lstrip("@").lower()
-        if not NAME.match(name) or name in ("all", "user", "lead"):
+        if not NAME.match(name) or name in ("all", "user", "lead", "board"):
             raise Refused(f'"{a.name}" can\'t be a name. Use lowercase letters, digits and dashes.')
         if any(m["name"] == name for m in b.members(alive=False)):
             raise Refused(f"@{name} already exists. Names aren't reused.")
@@ -386,6 +425,7 @@ def cmd_add(a):
         b.info("status", "running")
         b.post("lead", brief, [] if a.role == "verifier" else [name], "brief")
         b.set(name, told=0 if a.role == "verifier" else time.time())
+        b.seal(name, "new")
     if a.role == "verifier":
         print(f"Added @{name}. Start it when there is work to check; \"wait\" will tell you.")
     else:
@@ -401,6 +441,8 @@ def cmd_join(a):
         if m["state"] in ("working", "waiting") and time.time() - m["heard"] < GRACE:
             raise Refused(f"@{m['name']} already has an agent. Stop here.")
         again = m["starts"] > 0
+        b.look(m["name"])
+        b.seal(m["name"], None)
         b.set(m["name"], state="working", heard=time.time(), starts=m["starts"] + 1, empty=0, told=0)
         owns, checks = json.loads(m["owns"]), json.loads(m["checks"])
         verifiers = [v["name"] for v in b.members("verifier") if any(w["name"] == m["name"] for w in b.checked_by(v))]
@@ -426,9 +468,13 @@ def cmd_join(a):
             own = [p for p in b.db.execute("SELECT * FROM posts WHERE author = ? ORDER BY seq", (m["name"],))][-5:]
             parts.append("An earlier agent had this place and stopped. Its work is in the files, so look before redoing any of it. "
                          "It posted:\n" + ("\n\n".join(f"#{p['seq']}: {p['text']}" for p in own) or "nothing"))
-        news = b.take(b.member(m["name"]))
+        m = b.member(m["name"])
+        changed = [p["text"] for p in b.unread(m)[0] if p["kind"] == "changed"]
+        news = b.take(m)
         if news and (again or m["role"] == "verifier"):
             parts.append(f"Waiting for you on the board:\n{news}")
+        elif changed:
+            parts.append("Before you arrived:\n" + "\n".join(changed))
         print("\n\n".join(parts))
 
 
@@ -457,6 +503,7 @@ def cmd_post(a):
             raise Refused(f"There is nothing to post. Write it to {draft_of(m['name'])}, then run this again.")
         seq, dest = b.post(m["name"], text)
         touch(b, m)
+        b.seal(m["name"], None)
         if m["role"] == "lead":
             b.info("status", "running")
         print(f"Posted #{seq} to {', '.join('@' + d for d in dest) or 'the board, naming nobody, so it wakes no one'}.")
@@ -472,6 +519,7 @@ def cmd_leave(a):
         if text.strip():
             print(f"Posted #{b.post(m['name'], text)[0]}.")
         touch(b, m, state="left")
+        b.seal(m["name"], "left")
         print("You are done. Stop here, and repeat your last word in your final reply.")
 
 
@@ -495,6 +543,10 @@ def cmd_verdict(a):
         for n in names:
             if n not in can:
                 raise Refused(f"You don't check @{n}. You check: {', '.join('@' + c for c in can) or 'nobody'}.")
+        for n in names:
+            note = b.look(n)
+            if note:
+                print(f"Note: {note}")
         prints = {n: fingerprint(b.root, json.loads(can[n]["owns"])) for n in names}
         for n in names:
             b.db.execute("INSERT OR REPLACE INTO verdicts VALUES (?, ?, ?, ?, NULL, NULL)", (v["name"], n, a.result == "pass", prints[n]))
@@ -529,35 +581,52 @@ def cmd_accept(a):
 def cmd_wait(a):
     end = time.time() + min(max(a.seconds, 1), 3500)
     pause = 0.5
+    first = True
     while True:
         b = Board()
         with b:
             m = b.member(a.as_)
             stopped(b, m)
             lead = m["role"] == "lead"
+            if first and not lead:
+                b.seal(m["name"], None)  # an older one is from a "wait" that never came back
             mine, _ = b.unread(m)
+            over = time.time() >= end
+            wake = False
+            if lead:
+                others = [o for o in b.members() if o["role"] != "lead"]
+                starting = [o["name"] for o in others if o["name"] in b.to_start() and time.time() - o["told"] < GRACE]
+                idle = not starting and all(o["state"] in ("new", "left") or (o["state"] == "waiting" and time.time() - o["heard"] < ALIVE and not b.unread(o)[0])
+                           for o in others)
+                wake = bool(set(b.to_start()) - set(starting)) or idle
+                if first or mine or over or wake:
+                    b.look_all()
+                    mine, _ = b.unread(m)
+            elif mine or over:
+                b.look(m["name"], sleeping=True)
+                mine, _ = b.unread(m)
             if mine:
                 touch(b, m)
                 passed = [p for p in mine if p["kind"] == "pass"]
                 print(b.take(m))
                 if passed and m["role"] == "worker" and len(passed) == len(mine):
                     b.set(m["name"], state="left")
+                    b.seal(m["name"], "left")
                     print("\nYour work passed. Stop here, and say in your final reply what you did.")
+                elif not lead:
+                    b.seal(m["name"], None)
+                    if passed and any(p["kind"] == "changed" for p in mine):
+                        print("\nYour work passed, but look at that change first. Then \"leave\" with what you found.")
                 if lead:
                     lead_notes(b)
                 return
-            if lead:
-                others = [o for o in b.members() if o["role"] != "lead"]
-                starting = [o["name"] for o in others if o["name"] in b.to_start() and time.time() - o["told"] < GRACE]
-                idle = not starting and all(o["state"] in ("new", "left") or (o["state"] == "waiting" and time.time() - o["heard"] < ALIVE and not b.unread(o)[0])
-                           for o in others)
-                if set(b.to_start()) - set(starting) or idle:
-                    b.set("lead", heard=time.time())
-                    if not b.to_start():
-                        print("Everyone is asleep and nothing is unread, so nobody moves until you act.")
-                    lead_notes(b)
-                    return
-            if time.time() >= end:
+            if wake:
+                b.set("lead", heard=time.time())
+                if not b.to_start():
+                    print("Everyone is asleep and nothing is unread, so nobody moves until you act.")
+                lead_notes(b)
+                return
+            if over:
                 empty = m["empty"] + 1
                 b.set(m["name"], empty=empty, heard=time.time(), state="waiting")
                 if lead:
@@ -566,11 +635,16 @@ def cmd_wait(a):
                     print('Run "wait" again.')
                 elif empty >= EMPTY_WAITS:
                     b.set(m["name"], state="left")
+                    b.seal(m["name"], "left")
                     print("Nothing for a while. Stop here and give your report as your final reply. If you are needed, someone will be started in your place.")
                 else:
+                    b.seal(m["name"], None)
                     print('Nothing yet. Run "wait" again.')
                 return
             b.set(m["name"], heard=time.time(), state="waiting")
+            if first and not lead:
+                b.seal(m["name"], "asleep")
+        first = False
         b.db.close()
         time.sleep(pause)
         pause = min(pause * 1.5, 3)
@@ -595,7 +669,9 @@ def lead_notes(b, brief=False):
 def cmd_ended(a):
     with Board() as b:
         m = b.member(a.name)
-        b.set(m["name"], state="left", told=time.time())
+        b.set(m["name"], state="left", told=time.time())  # first, so a change doesn't name an agent that is gone
+        b.look(m["name"])
+        b.seal(m["name"], "left")
         print(f"Noted. @{m['name']} has no agent now. A new one would pick up where it stopped.")
 
 
@@ -605,7 +681,14 @@ def cmd_claim(a):
         if m["role"] != "worker":
             raise Refused("Only a worker can own files.")
         owns = b.claims(m["name"], split(a.owns))
+        b.look(m["name"])
+        record = b.member(m["name"])["seal"]
         b.set(m["name"], owns=json.dumps(owns))
+        # Still quiet: record its new files, so another member's later edits aren't measured against the old ones.
+        how = json.loads(record)["how"] if record else {"new": "new", "left": "left"}.get(m["state"])
+        if how == "asleep" and time.time() - m["heard"] > LIVE:
+            how = None
+        b.seal(m["name"], how)
         b.post("lead", f"You now own: {', '.join(owns) or 'nothing'}.", [m["name"]])
         print(f"@{m['name']} now owns {', '.join(owns) or 'nothing'}, and has been told.")
 
@@ -615,7 +698,9 @@ def cmd_drop(a):
         m = b.member(a.name)
         if m["role"] == "lead":
             raise Refused("The lead can't be dropped.")
+        b.look(m["name"])
         b.set(m["name"], state="dropped")
+        b.seal(m["name"], None)
         print(f"@{m['name']} is out and its files are free to claim. If its sub-agent is still running, stop it. What it already changed still needs a check.")
 
 
@@ -628,10 +713,11 @@ def cmd_done(a):
         busy += [f"@{n} has unread posts and no agent." for n in b.to_start()]
         if busy:
             raise Refused("Not finished. " + " ".join(busy) + " Wait for them, or use ended/drop if they are gone.")
+        b.look_all()
         b.post("lead", text, ["user"], "done")
         b.info("status", "done")
         print("Finished. Tell the user:")
-        for g in b.unchecked():
+        for g in b.unchecked() + b.changes():
             print(f"- {g}")
         for v in b.db.execute("SELECT * FROM verdicts WHERE accepted IS NOT NULL"):
             print(f"- You accepted a problem in @{v['worker']}'s work. Problem: see #{v['problem']}. Your reason: {v['accepted']}")
@@ -642,12 +728,17 @@ def cmd_done(a):
             owned = [c for w in b.members("worker", alive=False) for c in json.loads(w["owns"])]
             loose = sorted(f for f in {*before, *now} if before.get(f) != now.get(f) and not any(covers(c, f) for c in owned))
             print("- Changed, but claimed by nobody: " + ", ".join(loose[:20]) + (f" and {len(loose) - 20} more" if len(loose) > 20 else "")
-                  if loose else "- Every changed file belonged to someone.")
+                  if loose else "- Every changed file is inside someone's claim. The board can't tell who wrote any of them.")
         print(f"- Sub-agents started: {sum(m['starts'] for m in b.members(alive=False))}")
 
 
 def cmd_status(a):
-    b = Board()
+    with Board() as b:
+        b.look_all()
+        show_status(b)
+
+
+def show_status(b):
     count = b.db.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
     print(f"{HERE.name}: {b.info('status')}, {count} posts\n{b.info('goal')}\n")
     for m in b.members(alive=False):
@@ -657,7 +748,7 @@ def cmd_status(a):
         if state == "waiting" and time.time() - m["heard"] > ALIVE:
             state = "between waits"
         print(f"  @{m['name']:<14} {m['role']:<9} {state:<14} heard {int(time.time() - m['heard'])}s ago  {', '.join(json.loads(m['owns']))}")
-    for u in b.unchecked():
+    for u in b.unchecked() + b.changes():
         print(u)
 
 

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -91,10 +92,147 @@ class Run(unittest.TestCase):
         self.assertIn("still working", self.b("done", "It works", ok=False))
         self.b("leave", "--as", "judge")
         out = self.b("done", "It works")
-        self.assertIn("Every changed file belonged to someone", out)
+        self.assertIn("Every changed file is inside someone's claim", out)
+        self.assertNotIn("The board can't tell who did it", out)  # nobody's own edits are reported
         self.assertNotIn("checked", out)
         self.assertIn("finished", self.b("wait", "--as", "judge", ok=False))
         self.assertIn("#1", self.b("show"))
+
+    def asleep(self, name):
+        """Start a member's "wait" and return once the board sees it sleeping."""
+        p = subprocess.Popen([sys.executable, str(self.copy), "wait", "--as", name, "--seconds", "30"],
+                             stdout=subprocess.PIPE, text=True, encoding="utf-8", cwd=self.root)
+        self.addCleanup(p.stdout.close)  # cleanups run last first: kill, reap, close
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        end = time.time() + 15
+        while not re.search(rf"@{name} +\w+ +waiting", self.b("status")):
+            self.assertLess(time.time(), end, f"@{name} never went to sleep")
+            time.sleep(0.1)
+        return p
+
+    def two_workers(self):
+        self.b("add", "aa", "x", "--owns", "a.py")
+        self.b("add", "bb", "x", "--owns", "b.py")
+        self.b("add", "judge", "x", "--role", "verifier")
+        self.b("join", "--as", "aa")
+        self.b("join", "--as", "bb")
+        self.write("b.py", "bb")
+
+    def test_overwriting_a_sleeping_members_file_is_reported(self):
+        self.two_workers()
+        self.b("post", "--as", "bb", "@judge ready")
+        waiting = self.asleep("bb")
+        self.write("b.py", "aa was here")
+        self.b("join", "--as", "judge")
+        self.b("verdict", "pass", "--problems", "none", "--as", "judge", "--on", "bb", "looks fine")
+        woke = waiting.communicate(timeout=20)[0]
+        self.assertIn('b.py changed while @bb was asleep in "wait"', woke)
+        self.assertIn("passed, but look at that change first", woke)  # not told to stop yet
+        self.b("leave", "--as", "aa", "@lead bye")
+        self.b("leave", "--as", "bb", "@lead bye")
+        self.b("leave", "--as", "judge", "@lead bye")
+        self.assertIn('b.py changed while @bb was asleep in "wait"', self.b("done", "ok"))
+
+    def test_done_looks_at_members_still_asleep(self):
+        self.two_workers()
+        self.asleep("bb")
+        self.write("b.py", "aa was here")
+        self.b("leave", "--as", "aa", "@lead bye")
+        self.assertIn('b.py changed while @bb was asleep in "wait"', self.b("done", "ok"))
+
+    def test_changes_to_a_stopped_members_files_are_reported_once(self):
+        self.two_workers()
+        self.b("leave", "--as", "bb", "@lead done")
+        self.b("wait", "--as", "lead", "--seconds", "1")
+        self.write("b.py", "aa was here")
+        out = self.b("wait", "--as", "lead", "--seconds", "1")
+        self.assertIn("b.py changed after @bb stopped", out)
+        self.assertNotIn("no agent running: @bb", out)  # restarting it is the lead's call
+        self.assertNotIn("changed after", self.b("wait", "--as", "lead", "--seconds", "1"))
+        self.assertEqual(self.b("show").count("b.py changed after @bb stopped"), 1)
+
+    def test_ending_a_dead_agent_does_not_ask_for_a_new_one(self):
+        self.two_workers()
+        self.asleep("bb").kill()
+        self.write("b.py", "aa was here")
+        self.b("ended", "bb")
+        out = self.b("wait", "--as", "lead", "--seconds", "1")
+        self.assertIn('b.py changed while @bb was asleep in "wait"', out)
+        self.assertNotIn("no agent running: @bb", out)
+
+    def test_edits_after_the_run_are_not_reported(self):
+        self.two_workers()
+        self.b("leave", "--as", "aa", "@lead bye")
+        self.b("leave", "--as", "bb", "@lead bye")
+        self.b("done", "ok")
+        self.write("b.py", "the user's own edit")
+        self.assertNotIn("The board can't tell who did it", self.b("status"))
+
+    def test_changes_before_a_member_starts_are_reported_to_it(self):
+        self.b("add", "w", "x", "--owns", "src/**")
+        self.write("src/new.py", "not from w")
+        self.assertIn("src/new.py changed before @w started", self.b("join", "--as", "w"))
+
+    def test_a_deleted_file_counts_as_changed(self):
+        self.write("b.py", "x")
+        self.b("add", "w", "x", "--owns", "b.py")
+        self.b("join", "--as", "w")
+        self.b("leave", "--as", "w", "@lead done")
+        (self.root / "b.py").unlink()
+        self.assertIn("b.py changed after @w stopped", self.b("status"))
+
+    def test_a_verdict_says_if_the_file_changed_behind_its_owner(self):
+        self.two_workers()
+        self.b("leave", "--as", "bb", "@judge done")
+        self.write("b.py", "aa was here")
+        self.b("join", "--as", "judge")
+        out = self.b("verdict", "pass", "--problems", "none", "--as", "judge", "--on", "bb", "fine")
+        self.assertIn("b.py changed after @bb stopped", out)
+
+    def test_a_members_own_edits_are_not_reported(self):
+        self.two_workers()
+        self.b("wait", "--as", "bb", "--seconds", "1")
+        self.write("b.py", "between two waits")
+        self.b("wait", "--as", "bb", "--seconds", "1")
+        self.write("b.py", "after waking")
+        self.b("post", "--as", "bb", "@lead more")
+        self.write("b.py", "after posting")
+        self.b("ended", "bb")
+        self.b("join", "--as", "bb")
+        self.write("b.py", "by the next agent")
+        self.assertNotIn("The board can't tell who did it", self.b("status"))
+
+    def test_a_cut_off_wait_proves_nothing(self):
+        self.two_workers()
+        waiting = self.asleep("bb")
+        waiting.kill()
+        waiting.communicate()
+        db = sqlite3.connect(self.root / ".swarm/job/board.db")
+        with db:
+            db.execute("UPDATE members SET heard = heard - 60 WHERE name = 'bb'")
+        db.close()
+        self.write("b.py", "perhaps bb itself")
+        self.assertNotIn("The board can't tell who did it", self.b("status"))
+        self.b("wait", "--as", "bb", "--seconds", "1")
+        self.assertNotIn("The board can't tell who did it", self.b("status"))
+
+    def test_reassigned_files_belong_to_their_new_owner(self):
+        self.two_workers()
+        self.b("leave", "--as", "bb", "@lead done")
+        self.b("claim", "bb", "--owns", "c.py")
+        self.b("claim", "aa", "--owns", "a.py,b.py")
+        self.write("b.py", "aa owns it now")
+        self.assertNotIn("The board can't tell who did it", self.b("status"))
+
+    def test_known_limit_an_overwrite_while_the_owner_is_working_is_not_seen(self):
+        # Contents can't say who wrote them. Both are busy, so this could be bb's own edit.
+        self.two_workers()
+        self.write("b.py", "aa was here")
+        self.b("post", "--as", "bb", "@lead done")
+        self.b("leave", "--as", "aa", "@lead bye")
+        self.b("leave", "--as", "bb", "@lead bye")
+        self.assertNotIn("The board can't tell who did it", self.b("done", "ok"))
 
     def test_done_reports_stale_pass_and_strays(self):
         self.b("add", "w", "x", "--owns", "a.py")
