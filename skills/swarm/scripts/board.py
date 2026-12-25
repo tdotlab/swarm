@@ -32,6 +32,7 @@ LIVE = 6             # a sleeping "wait" checks in every 3 seconds; quieter than
 GRACE = 90           # seconds a new agent gets to check in before the lead is asked again
 # Verifiers like to pass work and mention a bug on the side. These give that away.
 ASIDE = re.compile(r"\bnits?\b|\bnote( only)?\s*[:,]|non-?blocking|\bnot a fail|\bminor\b|\bcaveat|\bcosmetic", re.I)
+NEGATED = re.compile(r"\b(?:no|zero|without)\s+$", re.I)
 QUIET = 600          # seconds before the lead is told someone has gone quiet
 
 HOW = """The board:
@@ -131,8 +132,12 @@ def overlaps(a, b):
     if is_glob(b) and not is_glob(a):
         a, b = b, a
     if not is_glob(b):
-        # A name without a dot may be a folder that doesn't exist yet.
-        return covers(a, b) or ("." not in b.split("/")[-1] and overlaps(a, b + "/**"))
+        # A name without a dot may be a folder that doesn't exist yet; a dotted name
+        # can also be one when the glob explicitly looks inside it.
+        pa = fold(re.split(r"[*?\[]", a)[0])
+        return (covers(a, b)
+                or ("." not in b.split("/")[-1] and overlaps(a, b + "/**"))
+                or pa.startswith(fold(b) + "/"))
     pa, pb = (fold(re.split(r"[*?\[]", x)[0]) for x in (a, b))
     if not (pa.startswith(pb) or pb.startswith(pa)):
         return False
@@ -535,7 +540,8 @@ def cmd_verdict(a):
             raise Refused(f"Say what you ran and what you saw: write it to {draft_of(v['name'])}, then run this again.")
         if a.result == "pass" and not a.problems:
             raise Refused("Did you notice anything wrong or odd, or leave anything untested? Add --problems some or --problems none.")
-        aside = ASIDE.search(text) if a.result == "pass" and a.problems == "none" else None
+        aside = (next((m for m in ASIDE.finditer(text) if not NEGATED.search(text[:m.start()])), None)
+                 if a.result == "pass" and a.problems == "none" else None)
         if aside:
             raise Refused(f'Not recorded. You said there are no problems, but wrote "{aside[0].strip()}". If it breaks what was asked for, '
                           "give a fail. If not, use --problems some and let @lead decide. If it is neither, take it out.")

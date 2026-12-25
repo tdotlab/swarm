@@ -35,7 +35,9 @@ class Pure(unittest.TestCase):
     def test_overlaps(self):
         for a, b, want in [("src/a.js", "src/a.js", True), ("src/a.js", "src/b.js", False), ("src/**", "src/a.js", True),
                            ("src/**", "tests/**", False), ("src/*.js", "src/*.css", False), ("**/*.js", "src/**", True),
-                           ("docs", "docs/x.md", True), ("**/*.md", "docs", True), ("src/**/a.js", "src", True)]:
+                           ("docs", "docs/x.md", True), ("**/*.md", "docs", True), ("src/**/a.js", "src", True),
+                           ("src/v1.0", "src/v1.0/*.py", True), ("src/v1.0", "src/v1.0/sub/*.py", True),
+                           ("src/a.py", "src/*.js", False), ("src/a.py", "src/*.py", True)]:
             self.assertEqual(board.overlaps(a, b), want, (a, b))
             self.assertEqual(board.overlaps(b, a), want, (b, a))
 
@@ -260,7 +262,8 @@ class Run(unittest.TestCase):
         self.checked_worker()
         verdict = ("verdict", "pass", "--as", "judge", "--on", "w")
         self.assertIn("--problems some", self.b(*verdict, "all good", ok=False))
-        for text in ("Works. Nit only: unused name", "Note, not a fail: prints inf", "Minor non-blocking note", "Note only: takes 01"):
+        for text in ("Works. Nit only: unused name", "Note, not a fail: prints inf", "Minor non-blocking note", "Note only: takes 01",
+                     "No minor issues. Nit: unused x"):
             self.assertIn("Not recorded", self.b(*verdict, "--problems", "none", text, ok=False))
         self.b(*verdict, "--problems", "some", "prints inf for huge numbers")
         out = self.b("wait", "--as", "lead", "--seconds", "3")
@@ -271,6 +274,11 @@ class Run(unittest.TestCase):
         self.assertIn("Your work passed", self.b("wait", "--as", "w", "--seconds", "3"))
         self.b("leave", "--as", "judge")
         self.assertIn("nobody types 400 digits", self.b("done", "ok"))
+
+    def test_negated_aside_is_allowed(self):
+        self.checked_worker()
+        self.assertIn("Posted #", self.b("verdict", "pass", "--problems", "none", "--as", "judge", "--on", "w",
+                                           "No minor issues, zero caveats, no nits."))
 
     def test_a_fail_or_changed_files_cannot_be_accepted(self):
         self.checked_worker()
