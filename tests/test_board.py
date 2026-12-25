@@ -381,6 +381,24 @@ class Run(unittest.TestCase):
         self.b("post", "--as", "user", "@w2 use tabs")
         self.assertIn("use tabs", self.b("wait", "--as", "w2", "--seconds", "3"))
 
+    def test_a_dropped_worker_cannot_claim(self):
+        self.b("add", "w", "x", "--owns", "a.py")
+        self.b("drop", "w")
+        self.b("add", "w2", "x", "--owns", "a.py")
+        self.assertIn("was dropped", self.b("claim", "w", "--owns", "a.py", ok=False))
+        self.assertIn("was dropped", self.b("claim", "w", "--owns", "b.py", ok=False))
+
+    def test_control_codes_are_removed_everywhere(self):
+        self.call(SCRIPT, "new", "codes", "--goal", "the \x1b[2Jgoal", "--project", str(self.root))
+        copy = self.root / ".swarm/codes/board.py"
+        self.call(copy, "add", "w", "--file", "-", stdin="the \x1b]0;x\x07brief")
+        shown = self.call(copy, "join", "--as", "w")
+        self.call(copy, "post", "--as", "w", "--file", "-", stdin="@lead a \x1b[31mred\x9b post")
+        shown += self.call(copy, "wait", "--as", "lead", "--seconds", "3") + self.call(copy, "status") + self.call(copy, "show")
+        for text in ("the [2Jgoal", "the ]0;xbrief", "a [31mred post"):
+            self.assertIn(text, shown)
+        self.assertNotRegex(shown, r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+
     def test_many_at_once(self):
         for i in range(6):
             self.b("add", f"w{i}", "x")

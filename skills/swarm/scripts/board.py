@@ -702,6 +702,8 @@ def cmd_claim(a):
         m = b.member(a.name)
         if m["role"] != "worker":
             raise Refused("Only a worker can own files.")
+        if m["state"] == "dropped":
+            raise Refused(f"@{m['name']} was dropped. Give the files to someone who is still here.")
         owns = b.claims(m["name"], split(a.owns))
         b.look(m["name"])
         record = b.member(m["name"])["seal"]
@@ -780,8 +782,7 @@ def cmd_show(a):
         b = Board()
         for p in b.db.execute("SELECT * FROM posts WHERE seq > ? ORDER BY seq LIMIT ?", (since, 1 if a.only else -1)).fetchall():
             to = ", ".join("@" + d for d in json.loads(p["dest"]))
-            # Agents don't get to send control codes to your terminal.
-            text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", p["text"])
+            text = clean(p["text"])
             print(f"#{p['seq']}  {time.strftime('%H:%M:%S', time.localtime(p['at']))}  @{p['author']}{' to ' + to if to else ''}"
                   f"{'  (brief)' if p['kind'] == 'brief' else ''}\n{text}\n", flush=True)
             since = p["seq"]
@@ -802,14 +803,20 @@ def draft_of(name):
 
 def text_of(a, field, draft=None):
     """The text from the command, from --file, or from the member's draft file, which is cleared once it has been used."""
+    text = ""
     if getattr(a, "file", None):
-        return sys.stdin.read() if a.file == "-" else Path(a.file).read_text(encoding="utf-8-sig")
-    if getattr(a, field):
-        return getattr(a, field)
-    if draft and Path(draft).is_file():
+        text = sys.stdin.read() if a.file == "-" else Path(a.file).read_text(encoding="utf-8-sig")
+    elif getattr(a, field):
+        text = getattr(a, field)
+    elif draft and Path(draft).is_file():
         a.used = draft
-        return Path(draft).read_text(encoding="utf-8-sig")
-    return ""
+        text = Path(draft).read_text(encoding="utf-8-sig")
+    return clean(text)
+
+
+def clean(text):
+    """Agents don't get to send control codes to anyone's terminal."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)
 
 
 def text_first(args):

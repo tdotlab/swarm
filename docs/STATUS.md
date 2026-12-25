@@ -13,7 +13,7 @@ Updated 2026-12-24. Small jobs work on seven agents. Nothing big has been tried.
 | Codex terminal 0.173.0-alpha | One full run, DeepSeek V4.1 Flash |
 | OpenClaw 2026.12.20 | Two full runs, DeepSeek V4.1 Flash |
 
-The board has 33 automated tests. They pass on Windows (Python 3.14). The first 30 also passed on Linux (Python 3.9).
+The board has 35 automated tests. They pass on Windows (Python 3.14) and Linux (Python 3.13). The first 30 also passed on Python 3.9.
 
 `npx skills add` installed all three files for Claude Code, Codex, OpenCode and
 Antigravity from a local copy of the repo. From GitHub, it was checked for Claude Code.
